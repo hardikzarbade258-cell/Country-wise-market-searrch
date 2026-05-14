@@ -14,7 +14,7 @@ import streamlit as st
 from docx import Document
 
 
-APP_BUILD_ID = "countrywise-structured-narrative-v3"
+APP_BUILD_ID = "countrywise-report-style-v4"
 
 
 # ============================================================
@@ -505,15 +505,25 @@ def clean_output(data: Dict[str, Any], region: str, country: str, coverage: str,
     data.setdefault("country", country)
     data.setdefault("coverage", coverage)
 
-    country_para = clean_narrative(data.get("country_market_analysis"))
-    if not country_para:
-        country_para = clean_narrative(data.get("paragraph"))
-    if not country_para:
-        old_paragraphs = data.get("paragraphs", [])
-        if isinstance(old_paragraphs, list) and old_paragraphs:
-            country_para = clean_narrative(" ".join([safe_text(p) for p in old_paragraphs if safe_text(p)]))
-        elif isinstance(old_paragraphs, str):
-            country_para = clean_narrative(old_paragraphs)
+    heading = clean_narrative(data.get("report_heading")) or f"{country} Market Analysis"
+    body = data.get("report_body", [])
+    if isinstance(body, str):
+        body = [p.strip() for p in re.split(r"\n\s*\n+", body) if p.strip()]
+    if not isinstance(body, list):
+        body = []
+
+    cleaned_body = [clean_narrative(p) for p in body if clean_narrative(p)]
+
+    if not cleaned_body:
+        fallback_fields = [
+            data.get("country_market_analysis"),
+            data.get("recent_developments"),
+            data.get("major_companies_projects_or_operators"),
+            data.get("demand_drivers_and_applications"),
+            data.get("policy_and_regulatory_updates"),
+            data.get("company_investments_collaborations_contracts_and_launches"),
+        ]
+        cleaned_body = [clean_narrative(x) for x in fallback_fields if clean_narrative(x)]
 
     segment_lenses = data.get("segment_lenses", [])
     if isinstance(segment_lenses, str):
@@ -528,15 +538,17 @@ def clean_output(data: Dict[str, Any], region: str, country: str, coverage: str,
         "topic_category": safe_text(data.get("topic_category")) or "Other",
         "market_definition": clean_narrative(data.get("market_definition")),
         "segment_lenses": [safe_text(x) for x in segment_lenses if safe_text(x)],
-        "country_market_analysis": country_para,
-        "paragraph": country_para,
-        "paragraphs": [country_para] if country_para else [],
-        "recent_developments": clean_narrative(data.get("recent_developments")),
-        "major_companies_projects_or_operators": clean_narrative(data.get("major_companies_projects_or_operators")),
-        "demand_drivers_and_applications": clean_narrative(data.get("demand_drivers_and_applications")),
-        "policy_and_regulatory_updates": clean_narrative(data.get("policy_and_regulatory_updates")),
-        "company_investments_collaborations_contracts_and_launches": clean_narrative(data.get("company_investments_collaborations_contracts_and_launches")),
-        "source_basis": clean_narrative(data.get("source_basis")),
+        "report_heading": heading,
+        "report_body": cleaned_body,
+        "country_market_analysis": cleaned_body[0] if cleaned_body else "",
+        "paragraph": cleaned_body[0] if cleaned_body else "",
+        "paragraphs": cleaned_body,
+        "recent_developments": "",
+        "major_companies_projects_or_operators": "",
+        "demand_drivers_and_applications": "",
+        "policy_and_regulatory_updates": "",
+        "company_investments_collaborations_contracts_and_launches": "",
+        "source_basis": "",
         "research_notes": clean_narrative(data.get("research_notes")),
         "sources_used": validate_sources(data.get("sources_used") or data.get("official_sources") or []),
         "provider": provider,
@@ -572,7 +584,7 @@ def build_prompt(
     recent_years = f"{current_year - 2}, {current_year - 1}, and {current_year}"
 
     return f"""
-You are an investor-facing country-wise market intelligence analyst.
+You are an investor-facing market report analyst writing a country analysis section in the same structure as a professional regional market report.
 
 Market/topic:
 {market_topic}
@@ -590,57 +602,58 @@ Priority official source/search anchors:
 {source_bank_text}
 
 Company search hints, if relevant:
-{company_hint or "No user-provided companies. Identify companies, agencies, projects, contracts and developments only when official evidence supports them."}
+{company_hint or "No user-provided companies. Identify companies, agencies, projects, operators, contracts and developments only when official evidence supports them."}
 
-Core workflow you must follow:
+Required output style:
+- Start with a heading in this exact format: "{country} {market_topic} Analysis".
+- Then write flowing report-style prose, like a country analysis section in a regional market report.
+- Do not create tables.
+- Do not use bullet lists in the final report body.
+- Do not use separate labelled sections such as Recent Developments, Demand Drivers, Policy Updates, Products, News, or Source Basis.
+- Do not label paragraphs as Paragraph 1, Paragraph 2, or Paragraph 3.
+- Include specific dated examples inside the prose using wording such as "For instance, on 07 March 2025..." or "On 13 February 2026...".
+- The result should look like the shared report style: country heading, 2-5 cohesive paragraphs, then official sources only inside the app's source list.
+
+Core workflow you must follow before writing:
 1. Identify the topic category.
-2. Define the market in practical terms.
+2. Define the practical market boundary.
 3. Identify the relevant segment lenses for this topic.
-4. Generate one country-level market analysis paragraph using those lenses.
-5. Add only relevant supporting narrative sections. Do not create tables.
+4. Select only country-specific evidence that is relevant to the selected topic.
+5. Write a country narrative using those lenses.
 6. Keep verified-source mode active.
 7. Block market research websites.
 8. Avoid market size and forecast content.
 
-Topic classification guidance:
+Topic relevance rules:
 - Infrastructure/construction topics: focus on project type, infrastructure type, component, technology level, operators, public funding, concessions, modernisation, brownfield expansion, greenfield development, electrification and automation.
 - Equipment/technology topics: focus on manufacturers, suppliers, product launches, technology deployments, certifications, applications, end users, procurement, contracts and service providers.
 - Energy/offshore topics: focus on field development, offshore wind, subsea activity, inspection and maintenance, operators, vessels, licensing, regulators, engineering contractors and service contracts.
 - Healthcare/pharmaceutical topics: focus on regulation, clinical activity, adoption, hospitals/providers, pharmaceutical sponsors, contract research organisations, digital platforms, reimbursement and compliance.
 - Consumer/product topics: focus on brand launches, distribution, retail/e-commerce activity, consumer demand, regulation, product positioning and company expansion.
-- If the topic does not fit these groups, infer the most relevant market structure from the topic and explain it.
+- If the topic does not fit these groups, infer the most relevant market structure from the topic.
 
-STRICT RECENCY REQUIREMENT:
+Strict country relevance:
+- Every paragraph must be about the selected country/bucket and selected topic.
+- Do not write generic global statements.
+- Do not mention companies unless their role is connected to the selected country/topic.
+- Do not say "major companies include" without explaining why those companies matter in the selected country.
+- Do not invent contracts, investments, launches, products or projects.
+- If evidence is limited, say so briefly, but still explain adjacent official evidence relevant to the selected country/topic.
+
+Strict recency requirement:
 - Prioritise recent developments from {recent_years}.
-- Do not rely on old background unless it is necessary context.
-- Use older evidence only when no recent evidence exists, and clearly label the year.
-- Search for official/company items using terms such as: latest news, press release, launch, product, contract, award, partnership, collaboration, investment, facility, project, regulatory update, policy update, order, supply agreement, deployment, pilot, approval, commercialisation and annual report.
+- Use exact dates or month/year wherever available.
+- Use older evidence only when it remains directly relevant and clearly label the year.
+- Search for official/company items using terms such as latest news, press release, launch, product, contract, award, partnership, collaboration, investment, facility, project, regulatory update, policy update, order, supply agreement, deployment, pilot, approval, commercialisation and annual report.
 - Do not produce generic historical background when recent evidence exists.
 
-OUTPUT FORMAT:
-Return structured narrative only. Do not return markdown tables, pipe tables, bullet-heavy tables, CSV-like rows, or product/news tables.
-
-The JSON output must contain:
-1. topic_category
-2. market_definition
-3. segment_lenses
-4. country_market_analysis
-5. recent_developments
-6. major_companies_projects_or_operators
-7. demand_drivers_and_applications
-8. policy_and_regulatory_updates
-9. company_investments_collaborations_contracts_and_launches
-10. source_basis
-11. sources_used
-
-Writing requirements:
-- country_market_analysis must be exactly one paragraph of 100 to 120 words.
-- Do not label the paragraph as Paragraph 1, Paragraph 2, Paragraph 3 or similar.
-- Supporting sections must be concise narrative paragraphs, not tables.
-- Each supporting section should be 60 to 110 words unless evidence is limited.
-- If a supporting section is not relevant to the topic or country, write one short sentence explaining that verified evidence was limited.
-- Every claim must remain connected to the selected topic and selected country/bucket.
-- For Rest-of-region buckets, write one common narrative for the cluster.
+Content to include naturally inside the prose where relevant:
+- Country-specific demand drivers and applications.
+- Major operators, producers, suppliers, companies, agencies, ports, projects or assets.
+- Recent developments with dates.
+- Policy, regulatory, funding, leasing, approval or government programme context.
+- Company investments, collaborations, contracts, supply agreements, launches or deployments.
+- Why the country matters for the selected market.
 
 Do not include:
 - Market size.
@@ -650,6 +663,8 @@ Do not include:
 - CAGR.
 - Unsupported numerical claims.
 - Third-party market research websites.
+- Tables.
+- Bullet lists in the final report body.
 
 Always blocked source names/domains:
 MarketsandMarkets, Fortune Business Insights, Grand View Research, Mordor Intelligence, ResearchAndMarkets,
@@ -663,35 +678,30 @@ Source rules:
 - Allowed sources include government agencies, regulators, official industry bodies, company annual reports,
   investor presentations, stock exchange filings, earnings releases and official company press releases.
 - sources_used must include real URLs only.
-- Do not include market research firm URLs.
-- If evidence is limited, do not write empty "insufficient evidence" paragraphs. Use available adjacent official evidence and clearly qualify it.
+- Do not cite market research firm URLs.
+- Do not write "industry reports" as source basis.
 
-Writing style:
-- Use UK English.
-- Use full names before abbreviations.
-- Formal, analytical and investor-facing.
-- Avoid generic filler.
+Writing length:
+- Write 3 to 5 prose paragraphs after the heading.
+- The first paragraph must be 100 to 140 words and act as the core country analysis.
+- Additional paragraphs should include dated examples and detailed topic-relevant evidence, similar to a market report country section.
+- For Rest-of-region buckets, write one combined regional-bucket narrative.
 
-Return strict JSON only in this schema:
+Return strict JSON only:
 {{
   "region": "{region}",
   "country": "{country}",
   "coverage": "{coverage}",
   "topic_category": "Infrastructure/construction | Equipment/technology | Energy/offshore | Healthcare/pharmaceutical | Consumer/product | Other",
-  "market_definition": "Practical definition of the selected market/topic and what should be included/excluded for this topic.",
-  "segment_lenses": [
-    "Relevant lens 1",
-    "Relevant lens 2",
-    "Relevant lens 3",
-    "Relevant lens 4"
+  "market_definition": "Internal practical definition of what is included/excluded for this topic.",
+  "segment_lenses": ["Relevant lens 1", "Relevant lens 2", "Relevant lens 3", "Relevant lens 4"],
+  "report_heading": "{country} {market_topic} Analysis",
+  "report_body": [
+    "First country analysis paragraph, 100 to 140 words.",
+    "Second flowing prose paragraph with specific country evidence.",
+    "Third flowing prose paragraph with recent dated examples.",
+    "Optional fourth/fifth flowing prose paragraph if useful."
   ],
-  "country_market_analysis": "One direct 100 to 120 word paragraph only. No paragraph label.",
-  "recent_developments": "Concise narrative section with recent verified developments.",
-  "major_companies_projects_or_operators": "Concise narrative section naming only verified relevant companies, agencies, operators, producers, projects or suppliers.",
-  "demand_drivers_and_applications": "Concise narrative section explaining country-specific demand drivers and applications.",
-  "policy_and_regulatory_updates": "Concise narrative section explaining verified policy, regulation, funding, approval or government programme evidence.",
-  "company_investments_collaborations_contracts_and_launches": "Concise narrative section explaining verified investments, collaborations, contracts, supply agreements, launches or deployments.",
-  "source_basis": "One concise sentence explaining the types of official sources used.",
   "sources_used": [
     {{
       "title": "Exact official source title",
@@ -902,8 +912,8 @@ def generate_country_report(
 
     cleaned = clean_output(parsed, region, country, coverage, provider, source_bank)
 
-    if not cleaned.get("country_market_analysis"):
-        raise RuntimeError("Model returned no useful country market analysis paragraph.")
+    if not cleaned.get("report_body"):
+        raise RuntimeError("Model returned no useful report body.")
 
     return cleaned
 
@@ -915,40 +925,11 @@ def generate_country_report(
 def markdown_report(outputs: List[Dict[str, Any]]) -> str:
     lines = ["# Country-wise Market Intelligence Report", ""]
     for item in outputs:
-        lines.append(f"## {item.get('region', '')} — {item.get('country', '')}")
+        lines.append(f"## {item.get('report_heading') or (str(item.get('country', '')) + ' Market Analysis')}")
         lines.append("")
-
-        if item.get("topic_category"):
-            lines.append(f"**Topic category:** {item.get('topic_category')}")
-            lines.append("")
-        if item.get("market_definition"):
-            lines.append("### Market Definition")
-            lines.append(item.get("market_definition", ""))
-            lines.append("")
-        if item.get("segment_lenses"):
-            lines.append("### Relevant Segment Lenses")
-            for lens in item.get("segment_lenses", []):
-                lines.append(f"- {lens}")
-            lines.append("")
-
-        if item.get("country_market_analysis"):
-            lines.append("### Country Market Analysis")
-            lines.append(item.get("country_market_analysis", ""))
-            lines.append("")
-
-        section_map = [
-            ("Recent Developments", "recent_developments"),
-            ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
-            ("Demand Drivers and Applications", "demand_drivers_and_applications"),
-            ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
-            ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
-            ("Source Basis", "source_basis"),
-        ]
-        for title, field in section_map:
-            value = item.get(field, "")
-            if value:
-                lines.append(f"### {title}")
-                lines.append(value)
+        for p in item.get("report_body", []) or item.get("paragraphs", []):
+            if p:
+                lines.append(str(p))
                 lines.append("")
 
         sources = item.get("sources_used", [])
@@ -969,35 +950,10 @@ def docx_report(outputs: List[Dict[str, Any]]) -> bytes:
     doc.add_heading("Country-wise Market Intelligence Report", level=1)
 
     for item in outputs:
-        doc.add_heading(f"{item.get('region', '')} — {item.get('country', '')}", level=2)
-
-        if item.get("topic_category"):
-            doc.add_paragraph(f"Topic category: {item.get('topic_category')}")
-        if item.get("market_definition"):
-            doc.add_heading("Market Definition", level=3)
-            doc.add_paragraph(item.get("market_definition", ""))
-        if item.get("segment_lenses"):
-            doc.add_heading("Relevant Segment Lenses", level=3)
-            for lens in item.get("segment_lenses", []):
-                doc.add_paragraph(str(lens), style="List Bullet")
-
-        if item.get("country_market_analysis"):
-            doc.add_heading("Country Market Analysis", level=3)
-            doc.add_paragraph(item.get("country_market_analysis", ""))
-
-        section_map = [
-            ("Recent Developments", "recent_developments"),
-            ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
-            ("Demand Drivers and Applications", "demand_drivers_and_applications"),
-            ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
-            ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
-            ("Source Basis", "source_basis"),
-        ]
-        for title, field in section_map:
-            value = item.get(field, "")
-            if value:
-                doc.add_heading(title, level=3)
-                doc.add_paragraph(value)
+        doc.add_heading(item.get("report_heading") or f"{item.get('country', '')} Market Analysis", level=2)
+        for p in item.get("report_body", []) or item.get("paragraphs", []):
+            if p:
+                doc.add_paragraph(str(p))
 
         sources = item.get("sources_used", [])
         if sources:
@@ -1023,16 +979,11 @@ def excel_report(outputs: List[Dict[str, Any]]) -> bytes:
                 "Region": item.get("region", ""),
                 "Country/Bucket": item.get("country", ""),
                 "Coverage": item.get("coverage", ""),
+                "Heading": item.get("report_heading", ""),
+                "Report Body": "\n\n".join(item.get("report_body", []) or item.get("paragraphs", [])),
                 "Topic Category": item.get("topic_category", ""),
                 "Market Definition": item.get("market_definition", ""),
                 "Segment Lenses": "; ".join(item.get("segment_lenses", [])),
-                "Country Market Analysis": item.get("country_market_analysis", ""),
-                "Recent Developments": item.get("recent_developments", ""),
-                "Major Companies, Projects or Operators": item.get("major_companies_projects_or_operators", ""),
-                "Demand Drivers and Applications": item.get("demand_drivers_and_applications", ""),
-                "Policy and Regulatory Updates": item.get("policy_and_regulatory_updates", ""),
-                "Company Investments, Collaborations, Contracts and Launches": item.get("company_investments_collaborations_contracts_and_launches", ""),
-                "Source Basis": item.get("source_basis", ""),
                 "Provider": item.get("provider", ""),
                 "Generated At": item.get("generated_at", ""),
             }
@@ -1111,7 +1062,7 @@ with tab_generate:
     paragraph_count = 1
     word_count = 120
     coverage = COUNTRY_MAP[region][country]
-    st.caption("Output rule: structured narrative only. No tables. One 100–120 word country analysis paragraph plus topic-relevant prose sections.")
+    st.caption("Output rule: report-style country analysis like the shared file. No tables. Flowing paragraphs with dated examples inside prose.")
     st.info(f"Coverage: {coverage}")
 
     company_names_text = st.text_area(
@@ -1260,42 +1211,26 @@ with tab_outputs:
         st.info("No outputs yet.")
     else:
         for item in outputs:
-            with st.expander(f"{item.get('region')} — {item.get('country')}", expanded=True):
-                if item.get("topic_category"):
-                    st.markdown(f"**Topic category:** {item.get('topic_category')}")
-                if item.get("market_definition"):
-                    st.markdown("**Market Definition**")
-                    st.write(item.get("market_definition"))
-
-                if item.get("segment_lenses"):
-                    st.markdown("**Relevant Segment Lenses**")
-                    for lens in item.get("segment_lenses", []):
-                        st.write(f"- {lens}")
-
-                if item.get("country_market_analysis"):
-                    st.markdown("**Country Market Analysis**")
-                    st.write(item.get("country_market_analysis"))
-
-                section_map = [
-                    ("Recent Developments", "recent_developments"),
-                    ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
-                    ("Demand Drivers and Applications", "demand_drivers_and_applications"),
-                    ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
-                    ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
-                    ("Source Basis", "source_basis"),
-                ]
-                for title, field in section_map:
-                    value = item.get(field, "")
-                    if value:
-                        st.markdown(f"**{title}**")
-                        st.write(value)
+            with st.expander(item.get("report_heading") or f"{item.get('region')} — {item.get('country')}", expanded=True):
+                st.markdown(f"### {item.get('report_heading') or (str(item.get('country', '')) + ' Market Analysis')}")
+                for p in item.get("report_body", []) or item.get("paragraphs", []):
+                    if p:
+                        st.write(p)
 
                 if item.get("sources_used"):
                     st.markdown("**Official Sources**")
                     for s in item["sources_used"]:
                         st.write(f"- {s.get('title', 'Official source')} ({s.get('source_type', 'official source')}, {s.get('date', 'NA')}): {s.get('url', '')}")
 
-                with st.expander("Source anchors used", expanded=False):
+                with st.expander("Internal classification and source anchors", expanded=False):
+                    st.write(f"Topic category: {item.get('topic_category', '')}")
+                    if item.get("market_definition"):
+                        st.write(f"Market definition: {item.get('market_definition')}")
+                    if item.get("segment_lenses"):
+                        st.write("Segment lenses:")
+                        for lens in item.get("segment_lenses", []):
+                            st.write(f"- {lens}")
+                    st.write("Source anchors used:")
                     st.write("\n".join(item.get("source_anchors_used", [])))
 
 
