@@ -14,7 +14,7 @@ import streamlit as st
 from docx import Document
 
 
-APP_BUILD_ID = "countrywise-recent-news-products-v2"
+APP_BUILD_ID = "countrywise-structured-narrative-v3"
 
 
 # ============================================================
@@ -252,6 +252,7 @@ COUNTRY_VERIFIED_SOURCES: Dict[str, List[str]] = {
     ],
 }
 
+
 COMPANY_HINT_SOURCES = [
     "https://investors.oceaneering.com/",
     "https://www.oceaneering.com/news/",
@@ -433,11 +434,9 @@ def safe_json_loads(raw: str) -> Dict[str, Any]:
     if not text:
         return {"json_parse_error": "Empty model response"}
 
-    # Remove markdown fences.
     text = re.sub(r"^```(?:json)?", "", text.strip(), flags=re.I).strip()
     text = re.sub(r"```$", "", text.strip()).strip()
 
-    # Extract the first JSON object.
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
@@ -471,7 +470,6 @@ def validate_sources(rows: Any) -> List[Dict[str, str]]:
         if not title and not url:
             continue
         if not url.startswith("http"):
-            # Keep strict: official source table must contain URL.
             continue
 
         cleaned.append(
@@ -486,6 +484,19 @@ def validate_sources(rows: Any) -> List[Dict[str, str]]:
     return cleaned
 
 
+def clean_narrative(value: Any) -> str:
+    text = safe_text(value)
+    text = re.sub(r"^\s*paragraph\s*\d+\s*[:.\-–]\s*", "", text, flags=re.I).strip()
+    # Remove accidental markdown table rows.
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def clean_output(data: Dict[str, Any], region: str, country: str, coverage: str, provider: str, source_bank: List[str]) -> Dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
@@ -494,92 +505,47 @@ def clean_output(data: Dict[str, Any], region: str, country: str, coverage: str,
     data.setdefault("country", country)
     data.setdefault("coverage", coverage)
 
-    paragraph = safe_text(data.get("paragraph"))
-    if not paragraph:
+    country_para = clean_narrative(data.get("country_market_analysis"))
+    if not country_para:
+        country_para = clean_narrative(data.get("paragraph"))
+    if not country_para:
         old_paragraphs = data.get("paragraphs", [])
         if isinstance(old_paragraphs, list) and old_paragraphs:
-            paragraph = " ".join([safe_text(p) for p in old_paragraphs if safe_text(p)])
+            country_para = clean_narrative(" ".join([safe_text(p) for p in old_paragraphs if safe_text(p)]))
         elif isinstance(old_paragraphs, str):
-            paragraph = safe_text(old_paragraphs)
+            country_para = clean_narrative(old_paragraphs)
 
-    paragraph = re.sub(r"^\s*paragraph\s*\d+\s*[:.\-–]\s*", "", paragraph, flags=re.I).strip()
-    data["paragraph"] = paragraph
-    data["paragraphs"] = [paragraph] if paragraph else []
+    segment_lenses = data.get("segment_lenses", [])
+    if isinstance(segment_lenses, str):
+        segment_lenses = [x.strip("-• ").strip() for x in segment_lenses.splitlines() if x.strip()]
+    if not isinstance(segment_lenses, list):
+        segment_lenses = []
 
-    news_rows = data.get("recent_news_table", [])
-    if not isinstance(news_rows, list):
-        news_rows = []
-    clean_news = []
-    for row in news_rows:
-        if not isinstance(row, dict):
-            continue
-        found, _ = contains_blocked_source(row)
-        if found:
-            continue
-        clean_news.append(
-            {
-                "date": safe_text(row.get("date")) or "NA",
-                "development_news": safe_text(row.get("development_news")) or safe_text(row.get("development")) or "NA",
-                "company_or_agency": safe_text(row.get("company_or_agency")) or "NA",
-                "source_title": safe_text(row.get("source_title")) or "Official source",
-                "source_url": safe_text(row.get("source_url")) or safe_text(row.get("url")) or "NA",
-                "relevance": safe_text(row.get("relevance")) or "NA",
-            }
-        )
-    data["recent_news_table"] = clean_news
+    cleaned = {
+        "region": region,
+        "country": country,
+        "coverage": coverage,
+        "topic_category": safe_text(data.get("topic_category")) or "Other",
+        "market_definition": clean_narrative(data.get("market_definition")),
+        "segment_lenses": [safe_text(x) for x in segment_lenses if safe_text(x)],
+        "country_market_analysis": country_para,
+        "paragraph": country_para,
+        "paragraphs": [country_para] if country_para else [],
+        "recent_developments": clean_narrative(data.get("recent_developments")),
+        "major_companies_projects_or_operators": clean_narrative(data.get("major_companies_projects_or_operators")),
+        "demand_drivers_and_applications": clean_narrative(data.get("demand_drivers_and_applications")),
+        "policy_and_regulatory_updates": clean_narrative(data.get("policy_and_regulatory_updates")),
+        "company_investments_collaborations_contracts_and_launches": clean_narrative(data.get("company_investments_collaborations_contracts_and_launches")),
+        "source_basis": clean_narrative(data.get("source_basis")),
+        "research_notes": clean_narrative(data.get("research_notes")),
+        "sources_used": validate_sources(data.get("sources_used") or data.get("official_sources") or []),
+        "provider": provider,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "source_anchors_used": source_bank,
+    }
 
-    product_rows = data.get("product_project_table", [])
-    if not isinstance(product_rows, list):
-        product_rows = []
-    clean_products = []
-    for row in product_rows:
-        if not isinstance(row, dict):
-            continue
-        found, _ = contains_blocked_source(row)
-        if found:
-            continue
-        clean_products.append(
-            {
-                "product_or_project": safe_text(row.get("product_or_project")) or safe_text(row.get("product")) or safe_text(row.get("project")) or "NA",
-                "company_or_agency": safe_text(row.get("company_or_agency")) or "NA",
-                "type": safe_text(row.get("type")) or "NA",
-                "country_relevance": safe_text(row.get("country_relevance")) or "NA",
-                "status_or_date": safe_text(row.get("status_or_date")) or safe_text(row.get("date")) or "NA",
-                "details": safe_text(row.get("details")) or "NA",
-                "source_url": safe_text(row.get("source_url")) or safe_text(row.get("url")) or "NA",
-            }
-        )
-    data["product_project_table"] = clean_products
-
-    devs = data.get("development_table", data.get("structured_development_coverage", []))
-    if not isinstance(devs, list):
-        devs = []
-    clean_devs = []
-    for row in devs:
-        if not isinstance(row, dict):
-            continue
-        found, _ = contains_blocked_source(row)
-        if found:
-            continue
-        clean_devs.append(
-            {
-                "type": safe_text(row.get("type")) or "NA",
-                "development": safe_text(row.get("development")) or safe_text(row.get("details")) or "NA",
-                "company_or_agency": safe_text(row.get("company_or_agency")) or safe_text(row.get("companies_or_agencies")) or "NA",
-                "date": safe_text(row.get("date")) or "NA",
-                "relevance": safe_text(row.get("relevance")) or "NA",
-            }
-        )
-    data["development_table"] = clean_devs
-
-    data["sources_used"] = validate_sources(data.get("sources_used") or data.get("official_sources") or [])
-
-    assert_no_blocked_sources(data, "cleaned output")
-
-    data["provider"] = provider
-    data["generated_at"] = datetime.now().isoformat(timespec="seconds")
-    data["source_anchors_used"] = source_bank
-    return data
+    assert_no_blocked_sources(cleaned, "cleaned output")
+    return cleaned
 
 
 # ============================================================
@@ -624,41 +590,57 @@ Priority official source/search anchors:
 {source_bank_text}
 
 Company search hints, if relevant:
-{company_hint or "No user-provided companies. Identify companies/projects/products only when official evidence supports them."}
+{company_hint or "No user-provided companies. Identify companies, agencies, projects, contracts and developments only when official evidence supports them."}
 
-Your task:
-Generate a properly structured country-wise market intelligence section for the selected market and selected country/bucket.
+Core workflow you must follow:
+1. Identify the topic category.
+2. Define the market in practical terms.
+3. Identify the relevant segment lenses for this topic.
+4. Generate one country-level market analysis paragraph using those lenses.
+5. Add only relevant supporting narrative sections. Do not create tables.
+6. Keep verified-source mode active.
+7. Block market research websites.
+8. Avoid market size and forecast content.
+
+Topic classification guidance:
+- Infrastructure/construction topics: focus on project type, infrastructure type, component, technology level, operators, public funding, concessions, modernisation, brownfield expansion, greenfield development, electrification and automation.
+- Equipment/technology topics: focus on manufacturers, suppliers, product launches, technology deployments, certifications, applications, end users, procurement, contracts and service providers.
+- Energy/offshore topics: focus on field development, offshore wind, subsea activity, inspection and maintenance, operators, vessels, licensing, regulators, engineering contractors and service contracts.
+- Healthcare/pharmaceutical topics: focus on regulation, clinical activity, adoption, hospitals/providers, pharmaceutical sponsors, contract research organisations, digital platforms, reimbursement and compliance.
+- Consumer/product topics: focus on brand launches, distribution, retail/e-commerce activity, consumer demand, regulation, product positioning and company expansion.
+- If the topic does not fit these groups, infer the most relevant market structure from the topic and explain it.
 
 STRICT RECENCY REQUIREMENT:
-- Prioritise only recent developments from {recent_years}.
+- Prioritise recent developments from {recent_years}.
 - Do not rely on old background unless it is necessary context.
 - Use older evidence only when no recent evidence exists, and clearly label the year.
 - Search for official/company items using terms such as: latest news, press release, launch, product, contract, award, partnership, collaboration, investment, facility, project, regulatory update, policy update, order, supply agreement, deployment, pilot, approval, commercialisation and annual report.
 - Do not produce generic historical background when recent evidence exists.
 
-MAIN WRITTEN SECTION:
-- Write exactly 1 paragraph only.
-- The paragraph must be 100 to 120 words.
-- Do not label it as Paragraph 1, Paragraph 2, Paragraph 3 or similar.
-- The paragraph must directly cover recent developments, producers/projects, demand drivers, applications, policy or regulatory updates, investments, collaborations/contracts/supply agreements and launches.
-- If evidence is limited, still write one useful paragraph using available official evidence and clearly qualify the limitation in one short phrase only.
+OUTPUT FORMAT:
+Return structured narrative only. Do not return markdown tables, pipe tables, bullet-heavy tables, CSV-like rows, or product/news tables.
 
-REQUIRED TABLE 1: recent_news_table
-- Dedicated table for recent news/developments only.
-- Every row must include date, development_news, company_or_agency, source_title, source_url and relevance.
-- Prefer {recent_years}.
-- Include at least 3 rows when official evidence exists.
-- Use exact dates or month/year where available.
+The JSON output must contain:
+1. topic_category
+2. market_definition
+3. segment_lenses
+4. country_market_analysis
+5. recent_developments
+6. major_companies_projects_or_operators
+7. demand_drivers_and_applications
+8. policy_and_regulatory_updates
+9. company_investments_collaborations_contracts_and_launches
+10. source_basis
+11. sources_used
 
-REQUIRED TABLE 2: product_project_table
-- Dedicated table for products, technologies, projects, facilities, launches, deployments or service offerings.
-- Every row must include product_or_project, company_or_agency, type, country_relevance, status_or_date, details and source_url.
-- Use complete details.
-- Do not write vague entries like "various products" or "multiple solutions".
-- Include at least 3 rows when official evidence exists.
-
-REQUIRED TABLE 3: development_table
-- Broader structured evidence table covering policy/regulation, investment, collaboration/contract, demand driver, application and launch.
+Writing requirements:
+- country_market_analysis must be exactly one paragraph of 100 to 120 words.
+- Do not label the paragraph as Paragraph 1, Paragraph 2, Paragraph 3 or similar.
+- Supporting sections must be concise narrative paragraphs, not tables.
+- Each supporting section should be 60 to 110 words unless evidence is limited.
+- If a supporting section is not relevant to the topic or country, write one short sentence explaining that verified evidence was limited.
+- Every claim must remain connected to the selected topic and selected country/bucket.
+- For Rest-of-region buckets, write one common narrative for the cluster.
 
 Do not include:
 - Market size.
@@ -680,52 +662,36 @@ Source rules:
 - Use only official, primary, investor-grade sources.
 - Allowed sources include government agencies, regulators, official industry bodies, company annual reports,
   investor presentations, stock exchange filings, earnings releases and official company press releases.
-- Every source URL must be real and must come from an official/company/government/regulator/stock exchange/industry-body source.
-- Every source in the source table must include a real URL.
+- sources_used must include real URLs only.
+- Do not include market research firm URLs.
 - If evidence is limited, do not write empty "insufficient evidence" paragraphs. Use available adjacent official evidence and clearly qualify it.
 
-Writing rules:
+Writing style:
 - Use UK English.
 - Use full names before abbreviations.
-- Keep the tone formal, analytical and investor-facing.
-- For Rest-of-region buckets, write one common paragraph for the cluster.
+- Formal, analytical and investor-facing.
+- Avoid generic filler.
 
 Return strict JSON only in this schema:
 {{
   "region": "{region}",
   "country": "{country}",
   "coverage": "{coverage}",
-  "paragraph": "One direct 100 to 120 word paragraph only. No paragraph label.",
-  "recent_news_table": [
-    {{
-      "date": "Exact date, Month Year, or Year",
-      "development_news": "Specific recent news/development",
-      "company_or_agency": "Relevant company or agency",
-      "source_title": "Exact official source title",
-      "source_url": "Official URL",
-      "relevance": "Why this matters for the selected market in this country/bucket"
-    }}
+  "topic_category": "Infrastructure/construction | Equipment/technology | Energy/offshore | Healthcare/pharmaceutical | Consumer/product | Other",
+  "market_definition": "Practical definition of the selected market/topic and what should be included/excluded for this topic.",
+  "segment_lenses": [
+    "Relevant lens 1",
+    "Relevant lens 2",
+    "Relevant lens 3",
+    "Relevant lens 4"
   ],
-  "product_project_table": [
-    {{
-      "product_or_project": "Specific product, technology, project, facility, service, launch or deployment",
-      "company_or_agency": "Relevant company or agency",
-      "type": "product | technology | project | facility | service | launch | deployment",
-      "country_relevance": "How it relates to the selected country/bucket",
-      "status_or_date": "Launch/project/deployment/status date or NA",
-      "details": "Complete details from official source",
-      "source_url": "Official URL"
-    }}
-  ],
-  "development_table": [
-    {{
-      "type": "policy/regulation | investment | collaboration/contract | demand driver | application | launch | producer/project",
-      "development": "Specific verified development",
-      "company_or_agency": "Relevant company or agency",
-      "date": "Month Year, Year or NA",
-      "relevance": "Why this matters for the selected market"
-    }}
-  ],
+  "country_market_analysis": "One direct 100 to 120 word paragraph only. No paragraph label.",
+  "recent_developments": "Concise narrative section with recent verified developments.",
+  "major_companies_projects_or_operators": "Concise narrative section naming only verified relevant companies, agencies, operators, producers, projects or suppliers.",
+  "demand_drivers_and_applications": "Concise narrative section explaining country-specific demand drivers and applications.",
+  "policy_and_regulatory_updates": "Concise narrative section explaining verified policy, regulation, funding, approval or government programme evidence.",
+  "company_investments_collaborations_contracts_and_launches": "Concise narrative section explaining verified investments, collaborations, contracts, supply agreements, launches or deployments.",
+  "source_basis": "One concise sentence explaining the types of official sources used.",
   "sources_used": [
     {{
       "title": "Exact official source title",
@@ -734,7 +700,7 @@ Return strict JSON only in this schema:
       "url": "Official URL"
     }}
   ],
-  "research_notes": "Brief internal note on source recency and evidence quality."
+  "research_notes": "Brief internal note on topic relevance, evidence quality and recency."
 }}
 """.strip()
 
@@ -770,7 +736,6 @@ def call_openai(prompt: str, model: str, use_web_search: bool) -> Tuple[str, str
     if "output_text" in data:
         return data["output_text"], "OpenAI"
 
-    # Fallback extraction.
     chunks = []
     for item in data.get("output", []):
         for c in item.get("content", []):
@@ -937,12 +902,8 @@ def generate_country_report(
 
     cleaned = clean_output(parsed, region, country, coverage, provider, source_bank)
 
-    if not cleaned.get("paragraph"):
-        raise RuntimeError("Model returned no useful paragraph.")
-    if not cleaned.get("recent_news_table"):
-        st.warning("No recent news rows were returned. Try OpenAI/Gemini with web search ON or add company official URLs.")
-    if not cleaned.get("product_project_table"):
-        st.warning("No product/project rows were returned. Add company official URLs for better product coverage.")
+    if not cleaned.get("country_market_analysis"):
+        raise RuntimeError("Model returned no useful country market analysis paragraph.")
 
     return cleaned
 
@@ -956,56 +917,49 @@ def markdown_report(outputs: List[Dict[str, Any]]) -> str:
     for item in outputs:
         lines.append(f"## {item.get('region', '')} — {item.get('country', '')}")
         lines.append("")
-        paragraph = item.get("paragraph") or "\n\n".join(item.get("paragraphs", []))
-        if paragraph:
-            lines.append(paragraph)
+
+        if item.get("topic_category"):
+            lines.append(f"**Topic category:** {item.get('topic_category')}")
+            lines.append("")
+        if item.get("market_definition"):
+            lines.append("### Market Definition")
+            lines.append(item.get("market_definition", ""))
+            lines.append("")
+        if item.get("segment_lenses"):
+            lines.append("### Relevant Segment Lenses")
+            for lens in item.get("segment_lenses", []):
+                lines.append(f"- {lens}")
             lines.append("")
 
-        news_rows = item.get("recent_news_table", [])
-        if news_rows:
-            lines.append("### Recent News and Developments")
-            lines.append("| Date | Development / News | Company / Agency | Source Title | Source URL | Relevance |")
-            lines.append("|---|---|---|---|---|---|")
-            for n in news_rows:
-                lines.append(
-                    f"| {n.get('date','NA')} | {n.get('development_news','NA')} | {n.get('company_or_agency','NA')} | "
-                    f"{n.get('source_title','NA')} | {n.get('source_url','NA')} | {n.get('relevance','NA')} |"
-                )
+        if item.get("country_market_analysis"):
+            lines.append("### Country Market Analysis")
+            lines.append(item.get("country_market_analysis", ""))
             lines.append("")
 
-        products = item.get("product_project_table", [])
-        if products:
-            lines.append("### Products, Projects and Launches")
-            lines.append("| Product / Project | Company / Agency | Type | Country Relevance | Status / Date | Details | Source URL |")
-            lines.append("|---|---|---|---|---|---|---|")
-            for p in products:
-                lines.append(
-                    f"| {p.get('product_or_project','NA')} | {p.get('company_or_agency','NA')} | {p.get('type','NA')} | "
-                    f"{p.get('country_relevance','NA')} | {p.get('status_or_date','NA')} | {p.get('details','NA')} | {p.get('source_url','NA')} |"
-                )
-            lines.append("")
-
-        devs = item.get("development_table", [])
-        if devs:
-            lines.append("### Structured Development Coverage")
-            lines.append("| Type | Development | Company/Agency | Date | Relevance |")
-            lines.append("|---|---|---|---|---|")
-            for d in devs:
-                lines.append(
-                    f"| {d.get('type','NA')} | {d.get('development','NA')} | {d.get('company_or_agency','NA')} | "
-                    f"{d.get('date','NA')} | {d.get('relevance','NA')} |"
-                )
-            lines.append("")
+        section_map = [
+            ("Recent Developments", "recent_developments"),
+            ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
+            ("Demand Drivers and Applications", "demand_drivers_and_applications"),
+            ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
+            ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
+            ("Source Basis", "source_basis"),
+        ]
+        for title, field in section_map:
+            value = item.get(field, "")
+            if value:
+                lines.append(f"### {title}")
+                lines.append(value)
+                lines.append("")
 
         sources = item.get("sources_used", [])
         if sources:
             lines.append("### Official Sources")
-            lines.append("| Source Title | Source Type | Date | URL |")
-            lines.append("|---|---|---|---|")
             for s in sources:
-                lines.append(
-                    f"| {s.get('title','NA')} | {s.get('source_type','NA')} | {s.get('date','NA')} | {s.get('url','NA')} |"
-                )
+                title = s.get("title", "Official source")
+                stype = s.get("source_type", "official source")
+                date = s.get("date", "NA")
+                url = s.get("url", "")
+                lines.append(f"- {title} ({stype}, {date}): {url}")
             lines.append("")
     return "\n".join(lines)
 
@@ -1016,71 +970,43 @@ def docx_report(outputs: List[Dict[str, Any]]) -> bytes:
 
     for item in outputs:
         doc.add_heading(f"{item.get('region', '')} — {item.get('country', '')}", level=2)
-        paragraph = item.get("paragraph") or "\n\n".join(item.get("paragraphs", []))
-        if paragraph:
-            doc.add_paragraph(paragraph)
 
-        news_rows = item.get("recent_news_table", [])
-        if news_rows:
-            doc.add_heading("Recent News and Developments", level=3)
-            table = doc.add_table(rows=1, cols=6)
-            hdr = table.rows[0].cells
-            for i, h in enumerate(["Date", "Development / News", "Company / Agency", "Source Title", "Source URL", "Relevance"]):
-                hdr[i].text = h
-            for n in news_rows:
-                row = table.add_row().cells
-                row[0].text = safe_text(n.get("date"))
-                row[1].text = safe_text(n.get("development_news"))
-                row[2].text = safe_text(n.get("company_or_agency"))
-                row[3].text = safe_text(n.get("source_title"))
-                row[4].text = safe_text(n.get("source_url"))
-                row[5].text = safe_text(n.get("relevance"))
+        if item.get("topic_category"):
+            doc.add_paragraph(f"Topic category: {item.get('topic_category')}")
+        if item.get("market_definition"):
+            doc.add_heading("Market Definition", level=3)
+            doc.add_paragraph(item.get("market_definition", ""))
+        if item.get("segment_lenses"):
+            doc.add_heading("Relevant Segment Lenses", level=3)
+            for lens in item.get("segment_lenses", []):
+                doc.add_paragraph(str(lens), style="List Bullet")
 
-        products = item.get("product_project_table", [])
-        if products:
-            doc.add_heading("Products, Projects and Launches", level=3)
-            table = doc.add_table(rows=1, cols=7)
-            hdr = table.rows[0].cells
-            for i, h in enumerate(["Product / Project", "Company / Agency", "Type", "Country Relevance", "Status / Date", "Details", "Source URL"]):
-                hdr[i].text = h
-            for p in products:
-                row = table.add_row().cells
-                row[0].text = safe_text(p.get("product_or_project"))
-                row[1].text = safe_text(p.get("company_or_agency"))
-                row[2].text = safe_text(p.get("type"))
-                row[3].text = safe_text(p.get("country_relevance"))
-                row[4].text = safe_text(p.get("status_or_date"))
-                row[5].text = safe_text(p.get("details"))
-                row[6].text = safe_text(p.get("source_url"))
+        if item.get("country_market_analysis"):
+            doc.add_heading("Country Market Analysis", level=3)
+            doc.add_paragraph(item.get("country_market_analysis", ""))
 
-        devs = item.get("development_table", [])
-        if devs:
-            doc.add_heading("Structured Development Coverage", level=3)
-            table = doc.add_table(rows=1, cols=5)
-            hdr = table.rows[0].cells
-            for i, h in enumerate(["Type", "Development", "Company/Agency", "Date", "Relevance"]):
-                hdr[i].text = h
-            for d in devs:
-                row = table.add_row().cells
-                row[0].text = safe_text(d.get("type"))
-                row[1].text = safe_text(d.get("development"))
-                row[2].text = safe_text(d.get("company_or_agency"))
-                row[3].text = safe_text(d.get("date"))
-                row[4].text = safe_text(d.get("relevance"))
+        section_map = [
+            ("Recent Developments", "recent_developments"),
+            ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
+            ("Demand Drivers and Applications", "demand_drivers_and_applications"),
+            ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
+            ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
+            ("Source Basis", "source_basis"),
+        ]
+        for title, field in section_map:
+            value = item.get(field, "")
+            if value:
+                doc.add_heading(title, level=3)
+                doc.add_paragraph(value)
 
         sources = item.get("sources_used", [])
         if sources:
             doc.add_heading("Official Sources", level=3)
-            table = doc.add_table(rows=1, cols=4)
-            hdr = table.rows[0].cells
-            for i, h in enumerate(["Source Title", "Source Type", "Date", "URL"]):
-                hdr[i].text = h
             for s in sources:
-                row = table.add_row().cells
-                row[0].text = safe_text(s.get("title"))
-                row[1].text = safe_text(s.get("source_type"))
-                row[2].text = safe_text(s.get("date"))
-                row[3].text = safe_text(s.get("url"))
+                doc.add_paragraph(
+                    f"{safe_text(s.get('title'))} ({safe_text(s.get('source_type'))}, {safe_text(s.get('date'))}): {safe_text(s.get('url'))}",
+                    style="List Bullet",
+                )
 
     bio = io.BytesIO()
     doc.save(bio)
@@ -1089,9 +1015,6 @@ def docx_report(outputs: List[Dict[str, Any]]) -> bytes:
 
 def excel_report(outputs: List[Dict[str, Any]]) -> bytes:
     summary_rows = []
-    news_rows = []
-    product_rows = []
-    dev_rows = []
     source_rows = []
 
     for item in outputs:
@@ -1100,30 +1023,27 @@ def excel_report(outputs: List[Dict[str, Any]]) -> bytes:
                 "Region": item.get("region", ""),
                 "Country/Bucket": item.get("country", ""),
                 "Coverage": item.get("coverage", ""),
-                "Paragraph": item.get("paragraph", "") or "\n\n".join(item.get("paragraphs", [])),
+                "Topic Category": item.get("topic_category", ""),
+                "Market Definition": item.get("market_definition", ""),
+                "Segment Lenses": "; ".join(item.get("segment_lenses", [])),
+                "Country Market Analysis": item.get("country_market_analysis", ""),
+                "Recent Developments": item.get("recent_developments", ""),
+                "Major Companies, Projects or Operators": item.get("major_companies_projects_or_operators", ""),
+                "Demand Drivers and Applications": item.get("demand_drivers_and_applications", ""),
+                "Policy and Regulatory Updates": item.get("policy_and_regulatory_updates", ""),
+                "Company Investments, Collaborations, Contracts and Launches": item.get("company_investments_collaborations_contracts_and_launches", ""),
+                "Source Basis": item.get("source_basis", ""),
                 "Provider": item.get("provider", ""),
                 "Generated At": item.get("generated_at", ""),
             }
         )
-
-        for n in item.get("recent_news_table", []):
-            news_rows.append({"Region": item.get("region", ""), "Country/Bucket": item.get("country", ""), **n})
-
-        for p in item.get("product_project_table", []):
-            product_rows.append({"Region": item.get("region", ""), "Country/Bucket": item.get("country", ""), **p})
-
-        for d in item.get("development_table", []):
-            dev_rows.append({"Region": item.get("region", ""), "Country/Bucket": item.get("country", ""), **d})
 
         for s in item.get("sources_used", []):
             source_rows.append({"Region": item.get("region", ""), "Country/Bucket": item.get("country", ""), **s})
 
     bio = io.BytesIO()
     with pd.ExcelWriter(bio, engine="openpyxl") as writer:
-        pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Country Reports", index=False)
-        pd.DataFrame(news_rows).to_excel(writer, sheet_name="Recent News", index=False)
-        pd.DataFrame(product_rows).to_excel(writer, sheet_name="Products Projects", index=False)
-        pd.DataFrame(dev_rows).to_excel(writer, sheet_name="Development Table", index=False)
+        pd.DataFrame(summary_rows).to_excel(writer, sheet_name="Country Narrative", index=False)
         pd.DataFrame(source_rows).to_excel(writer, sheet_name="Official Sources", index=False)
     return bio.getvalue()
 
@@ -1166,7 +1086,7 @@ with st.sidebar:
     }
 
     st.divider()
-    st.caption("Market research websites are always blocked, even when provider fallback is used.")
+    st.caption("Market research websites are always blocked. Output is structured narrative only; no tables.")
 
 
 tab_generate, tab_outputs, tab_exports, tab_history, tab_logs = st.tabs(
@@ -1182,17 +1102,16 @@ with tab_generate:
         key="market_topic",
     )
 
-    col1, col2, col3 = st.columns([1, 1, 1])
+    col1, col2 = st.columns([1, 1])
     with col1:
         region = st.selectbox("Region", list(COUNTRY_MAP.keys()), key="region_select")
     with col2:
         country = st.selectbox("Country / Bucket", list(COUNTRY_MAP[region].keys()), key="country_select")
-    with col3:
-        paragraph_count = 1
 
-    coverage = COUNTRY_MAP[region][country]
+    paragraph_count = 1
     word_count = 120
-    st.caption("Output rule: exactly 1 paragraph per country/bucket, 100–120 words, followed by recent news and product/project tables.")
+    coverage = COUNTRY_MAP[region][country]
+    st.caption("Output rule: structured narrative only. No tables. One 100–120 word country analysis paragraph plus topic-relevant prose sections.")
     st.info(f"Coverage: {coverage}")
 
     company_names_text = st.text_area(
@@ -1342,25 +1261,39 @@ with tab_outputs:
     else:
         for item in outputs:
             with st.expander(f"{item.get('region')} — {item.get('country')}", expanded=True):
-                paragraph = item.get("paragraph") or "\n\n".join(item.get("paragraphs", []))
-                if paragraph:
-                    st.write(paragraph)
+                if item.get("topic_category"):
+                    st.markdown(f"**Topic category:** {item.get('topic_category')}")
+                if item.get("market_definition"):
+                    st.markdown("**Market Definition**")
+                    st.write(item.get("market_definition"))
 
-                if item.get("recent_news_table"):
-                    st.markdown("**Recent News and Developments**")
-                    st.dataframe(pd.DataFrame(item["recent_news_table"]), use_container_width=True)
+                if item.get("segment_lenses"):
+                    st.markdown("**Relevant Segment Lenses**")
+                    for lens in item.get("segment_lenses", []):
+                        st.write(f"- {lens}")
 
-                if item.get("product_project_table"):
-                    st.markdown("**Products, Projects and Launches**")
-                    st.dataframe(pd.DataFrame(item["product_project_table"]), use_container_width=True)
+                if item.get("country_market_analysis"):
+                    st.markdown("**Country Market Analysis**")
+                    st.write(item.get("country_market_analysis"))
 
-                if item.get("development_table"):
-                    st.markdown("**Structured Development Coverage**")
-                    st.dataframe(pd.DataFrame(item["development_table"]), use_container_width=True)
+                section_map = [
+                    ("Recent Developments", "recent_developments"),
+                    ("Major Companies, Projects or Operators", "major_companies_projects_or_operators"),
+                    ("Demand Drivers and Applications", "demand_drivers_and_applications"),
+                    ("Policy and Regulatory Updates", "policy_and_regulatory_updates"),
+                    ("Company Investments, Collaborations, Contracts and Launches", "company_investments_collaborations_contracts_and_launches"),
+                    ("Source Basis", "source_basis"),
+                ]
+                for title, field in section_map:
+                    value = item.get(field, "")
+                    if value:
+                        st.markdown(f"**{title}**")
+                        st.write(value)
 
                 if item.get("sources_used"):
                     st.markdown("**Official Sources**")
-                    st.dataframe(pd.DataFrame(item["sources_used"]), use_container_width=True)
+                    for s in item["sources_used"]:
+                        st.write(f"- {s.get('title', 'Official source')} ({s.get('source_type', 'official source')}, {s.get('date', 'NA')}): {s.get('url', '')}")
 
                 with st.expander("Source anchors used", expanded=False):
                     st.write("\n".join(item.get("source_anchors_used", [])))
