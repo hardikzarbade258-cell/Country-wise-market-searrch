@@ -14,7 +14,7 @@ import streamlit as st
 from docx import Document
 
 
-APP_BUILD_ID = "countrywise-report-style-v4"
+APP_BUILD_ID = "countrywise-evidence-depth-v5"
 
 
 # ============================================================
@@ -484,6 +484,88 @@ def validate_sources(rows: Any) -> List[Dict[str, str]]:
     return cleaned
 
 
+
+
+def word_count_text(text: str) -> int:
+    return len(re.findall(r"\b\w+\b", safe_text(text)))
+
+
+def count_dated_examples(text: str) -> int:
+    patterns = [
+        r"\bon\s+\d{1,2}\s+[A-Z][a-z]+\s+20\d{2}\b",
+        r"\b\d{1,2}\s+[A-Z][a-z]+\s+20\d{2}\b",
+        r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}\b",
+        r"\b20(?:24|25|26)\b",
+    ]
+    return sum(len(re.findall(p, text)) for p in patterns)
+
+
+def validate_report_depth(data: Dict[str, Any], market_topic: str, country: str) -> List[str]:
+    """Return quality issues that make the country section too generic."""
+    issues: List[str] = []
+    body = data.get("report_body", []) or data.get("paragraphs", [])
+    if isinstance(body, str):
+        body = [body]
+    body = [safe_text(p) for p in body if safe_text(p)]
+    full = "\n\n".join(body)
+    lower = full.lower()
+
+    if len(body) < 3:
+        issues.append("write at least three developed report-style paragraphs, not a short summary")
+    if word_count_text(full) < 320:
+        issues.append("expand the analysis to at least 320 words across flowing paragraphs")
+    if count_dated_examples(full) < 2:
+        issues.append("include at least two dated, official recent examples inside the prose")
+
+    generic_bad = [
+        "is driven by the need",
+        "growing demand for",
+        "major companies involved include",
+        "the government has also been actively supporting",
+        "industry reports",
+        "several initiatives and funding programs",
+        "recent developments include the deployment",
+    ]
+    for phrase in generic_bad:
+        if phrase in lower:
+            issues.append(f"avoid generic phrase: {phrase}")
+
+    if "include oceaneering" in lower or "include technipfmc" in lower or "include subsea" in lower:
+        if not any(x in lower for x in ["contract", "vessel", "gulf of mexico", "field", "project", "deployment", "inspection", "subsea", "operator"]):
+            issues.append("explain why each named company/operator matters in the selected country")
+
+    sources = data.get("sources_used", [])
+    if isinstance(sources, list) and len(sources) < 3:
+        issues.append("use at least three official sources when evidence exists")
+    for s in sources if isinstance(sources, list) else []:
+        url = safe_text(s.get("url") if isinstance(s, dict) else "")
+        title = safe_text(s.get("title") if isinstance(s, dict) else "")
+        if url and "example.com" in url:
+            issues.append("remove fabricated placeholder source URLs")
+        if "industry report" in title.lower():
+            issues.append("do not use industry reports as sources")
+
+    return unique_list(issues, limit=10)
+
+
+def build_quality_retry_prompt(original_prompt: str, issues: List[str]) -> str:
+    issue_text = "\n".join([f"- {x}" for x in issues])
+    return original_prompt + """
+
+QUALITY RETRY REQUIRED:
+The previous draft was rejected because it was too generic or weak:
+{issue_text}
+
+Rewrite from scratch. Make it resemble the uploaded report's country analysis style:
+- 3 to 5 substantial prose paragraphs after the heading.
+- Blend demand drivers, projects, operators, policy, investments, contracts and launches into the narrative.
+- Use specific named projects/operators/agencies/assets where official evidence supports them.
+- Include dated examples inside prose.
+- Do not fabricate exact press release titles or deep URLs. If the exact page is not verified, use the official organisation root/news/investor page from the source anchors and state the development cautiously.
+- No tables, no bullet lists, no generic filler.
+Return strict JSON only in the same schema.
+""".format(issue_text=issue_text)
+
 def clean_narrative(value: Any) -> str:
     text = safe_text(value)
     text = re.sub(r"^\s*paragraph\s*\d+\s*[:.\-–]\s*", "", text, flags=re.I).strip()
@@ -612,7 +694,9 @@ Required output style:
 - Do not use separate labelled sections such as Recent Developments, Demand Drivers, Policy Updates, Products, News, or Source Basis.
 - Do not label paragraphs as Paragraph 1, Paragraph 2, or Paragraph 3.
 - Include specific dated examples inside the prose using wording such as "For instance, on 07 March 2025..." or "On 13 February 2026...".
-- The result should look like the shared report style: country heading, 2-5 cohesive paragraphs, then official sources only inside the app's source list.
+- The result should look like the shared report style: country heading, 3-5 developed cohesive paragraphs, then official sources only inside the app's source list.
+- Do not write short standalone sentences. Each paragraph must contain specific country evidence and explain its relevance to the selected topic.
+- Avoid shallow wording such as "the market is driven by...", "major companies include...", or "the government supports..." unless followed by specific country-level evidence.
 
 Core workflow you must follow before writing:
 1. Identify the topic category.
@@ -649,11 +733,12 @@ Strict recency requirement:
 
 Content to include naturally inside the prose where relevant:
 - Country-specific demand drivers and applications.
-- Major operators, producers, suppliers, companies, agencies, ports, projects or assets.
-- Recent developments with dates.
+- Major operators, producers, suppliers, companies, agencies, ports, projects or assets, with explanation of why they matter.
+- Recent developments with exact dates or month/year where available.
 - Policy, regulatory, funding, leasing, approval or government programme context.
 - Company investments, collaborations, contracts, supply agreements, launches or deployments.
 - Why the country matters for the selected market.
+- Topic-specific evidence depth. For offshore remotely operated vehicles, for example, discuss offshore oil and gas fields, offshore wind leases/projects, subsea inspection/maintenance, work-class or inspection-class remotely operated vehicle services, vessels, subsea contractors, operators, regulators and contract activity. Do not stop at saying "oil and gas plus offshore wind".
 
 Do not include:
 - Market size.
@@ -678,13 +763,16 @@ Source rules:
 - Allowed sources include government agencies, regulators, official industry bodies, company annual reports,
   investor presentations, stock exchange filings, earnings releases and official company press releases.
 - sources_used must include real URLs only.
+- Do not invent precise deep links or press-release titles. Use exact deep links only if actually found by supported web search; otherwise use official root/news/investor/regulator pages from source anchors.
 - Do not cite market research firm URLs.
 - Do not write "industry reports" as source basis.
 
 Writing length:
 - Write 3 to 5 prose paragraphs after the heading.
 - The first paragraph must be 100 to 140 words and act as the core country analysis.
+- Total body length should usually be 350 to 650 words for one country/bucket.
 - Additional paragraphs should include dated examples and detailed topic-relevant evidence, similar to a market report country section.
+- Include at least two dated examples when recent official evidence exists.
 - For Rest-of-region buckets, write one combined regional-bucket narrative.
 
 Return strict JSON only:
@@ -911,9 +999,26 @@ def generate_country_report(
         raise RuntimeError(f"Model returned invalid JSON: {parsed.get('json_parse_error')}")
 
     cleaned = clean_output(parsed, region, country, coverage, provider, source_bank)
+    issues = validate_report_depth(cleaned, market_topic, country)
+
+    if issues:
+        retry_prompt = build_quality_retry_prompt(prompt, issues)
+        raw_retry, provider_retry = call_llm(retry_prompt, provider_order, models, use_web_search)
+        st.session_state.last_raw_response = raw_retry
+        assert_no_blocked_sources(raw_retry, "raw model retry response")
+        parsed_retry = safe_json_loads(raw_retry)
+        if not parsed_retry.get("json_parse_error"):
+            cleaned_retry = clean_output(parsed_retry, region, country, coverage, provider_retry, source_bank)
+            retry_issues = validate_report_depth(cleaned_retry, market_topic, country)
+            if len(retry_issues) <= len(issues):
+                cleaned = cleaned_retry
+                issues = retry_issues
 
     if not cleaned.get("report_body"):
         raise RuntimeError("Model returned no useful report body.")
+    if issues:
+        cleaned["research_notes"] = (cleaned.get("research_notes", "") + " Quality warnings: " + "; ".join(issues)).strip()
+        st.warning("Generated output may still be weak: " + "; ".join(issues[:3]))
 
     return cleaned
 
@@ -1062,7 +1167,7 @@ with tab_generate:
     paragraph_count = 1
     word_count = 120
     coverage = COUNTRY_MAP[region][country]
-    st.caption("Output rule: report-style country analysis like the shared file. No tables. Flowing paragraphs with dated examples inside prose.")
+    st.caption("Output rule: report-style country analysis like the shared file. No tables. Flowing paragraphs with dated examples, concrete projects/operators and source-quality retry.")
     st.info(f"Coverage: {coverage}")
 
     company_names_text = st.text_area(
