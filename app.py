@@ -14,7 +14,7 @@ import streamlit as st
 from docx import Document
 
 
-APP_BUILD_ID = "countrywise-evidence-depth-v5"
+APP_BUILD_ID = "countrywise-evidence-depth-ollama-v6"
 
 
 # ============================================================
@@ -807,6 +807,31 @@ Return strict JSON only:
 # PROVIDER CALLS
 # ============================================================
 
+def call_ollama(prompt: str, model: str, temperature: float = 0.2, expect_json: bool = True) -> Tuple[str, str]:
+    """Call a local Ollama model. Ollama must be running on http://localhost:11434."""
+    model = model or get_secret("OLLAMA_MODEL", "qwen2.5:14b")
+    url = get_secret("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/") + "/api/chat"
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {
+            "temperature": float(temperature),
+            "num_ctx": int(get_secret("OLLAMA_NUM_CTX", "8192") or "8192"),
+        },
+    }
+    if expect_json:
+        payload["format"] = "json"
+
+    r = requests.post(url, json=payload, timeout=int(get_secret("OLLAMA_TIMEOUT", "900") or "900"))
+    if r.status_code >= 400:
+        raise RuntimeError(f"Ollama error {r.status_code}: {r.text[:1000]}")
+    data = r.json()
+    msg = data.get("message", {}).get("content", "")
+    if not msg:
+        msg = data.get("response", "") or json.dumps(data)
+    return msg, f"Ollama:{model}"
+
 def call_openai(prompt: str, model: str, use_web_search: bool) -> Tuple[str, str]:
     api_key = get_secret_any(["OPENAI_API_KEY_1", "OPENAI_API_KEY", "OPENAI_API_KEY_2"])
     if not api_key:
@@ -941,6 +966,8 @@ def call_llm(prompt: str, provider_order: List[str], models: Dict[str, str], use
     errors = []
     for provider in provider_order:
         try:
+            if provider == "Ollama":
+                return call_ollama(prompt, models.get("Ollama", ""), temperature=0.15, expect_json=True)
             if provider == "OpenAI":
                 return call_openai(prompt, models.get("OpenAI", ""), use_web_search)
             if provider == "Gemini":
@@ -1121,28 +1148,26 @@ with st.sidebar:
 
     primary_provider = st.selectbox(
         "Primary provider",
-        ["OpenAI", "Gemini", "Groq", "OpenRouter", "Hugging Face"],
+        ["Ollama", "OpenAI", "Gemini"],
         index=0,
     )
 
     fallback_providers = st.multiselect(
         "Fallback providers",
-        ["OpenAI", "Gemini", "Groq", "OpenRouter", "Hugging Face"],
-        default=["Gemini", "Groq", "OpenRouter", "Hugging Face"],
+        ["Ollama", "OpenAI", "Gemini"],
+        default=[],
     )
 
     provider_order = unique_list([primary_provider] + fallback_providers)
 
     models = {
-        "OpenAI": st.text_input("OpenAI model", value=get_secret("OPENAI_MODEL", "gpt-4.1-mini")),
-        "Gemini": st.text_input("Gemini model", value=get_secret("GEMINI_MODEL", "gemini-2.5-flash")),
-        "Groq": st.text_input("Groq model", value=get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")),
-        "OpenRouter": st.text_input("OpenRouter model", value=get_secret("OPENROUTER_MODEL", "openrouter/auto")),
-        "Hugging Face": st.text_input("Hugging Face model", value=get_secret("HUGGINGFACE_MODEL", "Qwen/Qwen2.5-72B-Instruct")),
+        "Ollama": st.text_input("Ollama local model", value=get_secret("OLLAMA_MODEL", "qwen2.5:14b")),
+        "OpenAI": st.text_input("OpenAI model (source discovery only)", value=get_secret("OPENAI_MODEL", "gpt-4.1-mini")),
+        "Gemini": st.text_input("Gemini model (source discovery only)", value=get_secret("GEMINI_MODEL", "gemini-2.5-flash")),
     }
 
     st.divider()
-    st.caption("Market research websites are always blocked. Output is structured narrative only; no tables.")
+    st.caption("Ollama is the default local writer. OpenAI/Gemini should be used only when you need live verified source discovery. Market research websites remain blocked.")
 
 
 tab_generate, tab_outputs, tab_exports, tab_history, tab_logs = st.tabs(
